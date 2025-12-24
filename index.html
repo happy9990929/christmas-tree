@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 粒子聖誕樹 - 下雪豪華版</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #020703; /* 更深邃的冬夜背景 */
+            font-family: 'Arial', sans-serif;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+        }
+        .ui-overlay {
+            position: absolute;
+            top: 40px;
+            width: 100%;
+            text-align: center;
+            color: #ffffff;
+            pointer-events: none;
+            z-index: 10;
+        }
+        h1 {
+            font-weight: 300;
+            letter-spacing: 8px;
+            margin: 0;
+            font-size: 2.5rem;
+            text-transform: uppercase;
+            animation: titleGlow 3s ease-in-out infinite alternate, floating 4s ease-in-out infinite;
+        }
+        @keyframes titleGlow {
+            from { text-shadow: 0 0 10px rgba(255, 255, 255, 0.5), 0 0 20px rgba(0, 255, 0, 0.3); }
+            to { text-shadow: 0 0 30px rgba(255, 255, 255, 0.9), 0 0 40px rgba(0, 255, 0, 0.6); }
+        }
+        @keyframes floating {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+        .instructions {
+            color: #fff;
+            font-size: 14px;
+            margin-top: 15px;
+            opacity: 0.8;
+            background: rgba(255, 255, 255, 0.1);
+            display: inline-block;
+            padding: 8px 20px;
+            border-radius: 25px;
+            border: 1px solid rgba(255,255,255,0.2);
+            backdrop-filter: blur(8px);
+        }
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 220px;
+            height: 165px;
+            border-radius: 12px;
+            overflow: hidden;
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            background: #000;
+            transform: scaleX(-1);
+            z-index: 20;
+        }
+        #input_video { width: 100%; height: 100%; object-fit: cover; }
+        #hand-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        .loading-hint {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff; font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="ui-overlay">
+        <h1 id="title">Merry Christmas</h1>
+        <!-- <div class="instructions">
+            ✋ 張手: 樹擴散 | ✊ 握拳: 樹匯聚 | 👌 捏合: 噴發彩帶
+        </div> -->
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <div id="video-container">
+        <div class="loading-hint" id="loading-text">Magic Loading...</div>
+        <video id="input_video"></video>
+        <canvas id="hand-canvas"></canvas>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+    <script>
+        let scene, camera, renderer, particles, ribbonParticles, star, snowParticles;
+        let targetRotationY = 0, currentRotationY = 0;
+        let targetExpand = 0, currentExpand = 0;
+        let confettiGroup, decorationGroup;
+
+        // MediaPipe
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('hand-canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const loadingText = document.getElementById('loading-text');
+
+        initThree();
+        initMediaPipe();
+        animate();
+
+        function initThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 6;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 1. 建立綠色粒子聖誕樹
+            createGreenTree();
+
+            // 2. 建立白色亮片彩帶 (螺旋狀)
+            createWhiteRibbons();
+
+            // 3. 建立下雪背景
+            createSnow();
+
+            // 4. 建立裝飾品群組
+            decorationGroup = new THREE.Group();
+            scene.add(decorationGroup);
+            createDecorations();
+
+            confettiGroup = new THREE.Group();
+            scene.add(confettiGroup);
+
+            createStar();
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function createGreenTree() {
+            const particleCount = 12000;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const sizes = new Float32Array(particleCount);
+            const shifts = new Float32Array(particleCount);
+            const randomDirs = new Float32Array(particleCount * 3);
+
+            for (let i = 0; i < particleCount; i++) {
+                const h = Math.random() * 5;
+                const radiusAtHeight = (5 - h) * 0.45;
+                const theta = Math.random() * 2 * Math.PI;
+                const dist = Math.pow(Math.random(), 0.7) * radiusAtHeight;
+
+                const x = Math.cos(theta) * dist;
+                const y = h - 2.5;
+                const z = Math.sin(theta) * dist;
+
+                positions[i * 3] = x;
+                positions[i * 3 + 1] = y;
+                positions[i * 3 + 2] = z;
+
+                const dir = new THREE.Vector3(x, 0.1, z).normalize();
+                randomDirs[i * 3] = dir.x;
+                randomDirs[i * 3 + 1] = dir.y;
+                randomDirs[i * 3 + 2] = dir.z;
+
+                sizes[i] = Math.random() * 1.5 + 0.5;
+                shifts[i] = Math.random() * Math.PI * 2;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+            geometry.setAttribute('shift', new THREE.BufferAttribute(shifts, 1));
+            geometry.setAttribute('randomDir', new THREE.BufferAttribute(randomDirs, 3));
+
+            const material = new THREE.ShaderMaterial({
+                uniforms: {
+                    time: { value: 0 },
+                    uExpand: { value: 0 },
+                    color: { value: new THREE.Color(0x1a5d1a) }
+                },
+                vertexShader: `
+                    attribute float size;
+                    attribute float shift;
+                    attribute vec3 randomDir;
+                    uniform float time;
+                    uniform float uExpand;
+                    varying float vOpacity;
+                    void main() {
+                        vec3 p = position;
+                        p.y += sin(time * 0.4 + shift) * 0.03;
+                        p += randomDir * uExpand * 3.5;
+                        vOpacity = 0.4 + 0.6 * sin(time * 1.5 + shift);
+                        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+                        gl_PointSize = size * (25.0 / -mvPosition.z);
+                        gl_Position = projectionMatrix * mvPosition;
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 color;
+                    varying float vOpacity;
+                    void main() {
+                        if (length(gl_PointCoord - vec2(0.5, 0.5)) > 0.5) discard;
+                        gl_FragColor = vec4(color, vOpacity);
+                    }
+                `,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+        }
+
+        function createWhiteRibbons() {
+            const count = 2000;
+            const geo = new THREE.BufferGeometry();
+            const pos = new Float32Array(count * 3);
+            const randomDirs = new Float32Array(count * 3);
+
+            for (let i = 0; i < count; i++) {
+                const t = i / count;
+                const h = t * 5;
+                const angle = t * Math.PI * 12;
+                const r = (5 - h) * 0.46;
+
+                const x = Math.cos(angle) * r;
+                const y = h - 2.5;
+                const z = Math.sin(angle) * r;
+
+                pos[i*3] = x; pos[i*3+1] = y; pos[i*3+2] = z;
+                const dir = new THREE.Vector3(x, 0.1, z).normalize();
+                randomDirs[i*3] = dir.x; randomDirs[i*3+1] = dir.y; randomDirs[i*3+2] = dir.z;
+            }
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+            geo.setAttribute('randomDir', new THREE.BufferAttribute(randomDirs, 3));
+
+            const mat = new THREE.ShaderMaterial({
+                uniforms: { time: { value: 0 }, uExpand: { value: 0 } },
+                vertexShader: `
+                    attribute vec3 randomDir;
+                    uniform float time;
+                    uniform float uExpand;
+                    void main() {
+                        vec3 p = position;
+                        p += randomDir * uExpand * 4.0;
+                        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+                        gl_PointSize = (1.5 + sin(time * 3.0 + position.y)) * (15.0 / -mvPosition.z);
+                        gl_Position = projectionMatrix * mvPosition;
+                    }
+                `,
+                fragmentShader: `
+                    void main() {
+                        gl_FragColor = vec4(1.0, 1.0, 1.0, 0.8);
+                    }
+                `,
+                transparent: true, blending: THREE.AdditiveBlending
+            });
+            ribbonParticles = new THREE.Points(geo, mat);
+            scene.add(ribbonParticles);
+        }
+
+        function createSnow() {
+            const snowCount = 1500;
+            const geo = new THREE.BufferGeometry();
+            const pos = new Float32Array(snowCount * 3);
+            const velocities = new Float32Array(snowCount);
+
+            for (let i = 0; i < snowCount; i++) {
+                pos[i*3] = (Math.random() - 0.5) * 20;
+                pos[i*3+1] = (Math.random() - 0.5) * 20;
+                pos[i*3+2] = (Math.random() - 0.5) * 20;
+                velocities[i] = 0.02 + Math.random() * 0.03;
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+
+            const mat = new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: 0.05,
+                transparent: true,
+                opacity: 0.6,
+                blending: THREE.AdditiveBlending
+            });
+
+            snowParticles = new THREE.Points(geo, mat);
+            snowParticles.userData.velocities = velocities;
+            scene.add(snowParticles);
+        }
+
+        function createDecorations() {
+            const emojis = ['🎁', '🧦', '🍪', '🍭', '🎅', '🔔', '🕯️'];
+            const count = 45;
+
+            for (let i = 0; i < count; i++) {
+                const emoji = emojis[Math.floor(Math.random() * emojis.length)];
+                const sprite = createEmojiSprite(emoji);
+
+                const h = Math.random() * 4.5;
+                const r = (5 - h) * 0.43;
+                const angle = Math.random() * Math.PI * 2;
+
+                const x = Math.cos(angle) * r;
+                const y = h - 2.3;
+                const z = Math.sin(angle) * r;
+
+                sprite.position.set(x, y, z);
+                sprite.userData = {
+                    basePos: new THREE.Vector3(x, y, z),
+                    randomDir: new THREE.Vector3(x, 0.1, z).normalize(),
+                    phase: Math.random() * Math.PI * 2
+                };
+                decorationGroup.add(sprite);
+            }
+        }
+
+        function createEmojiSprite(emoji) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64; canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            ctx.font = '48px serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(emoji, 32, 32);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            const mat = new THREE.SpriteMaterial({ map: texture, transparent: true });
+            const sprite = new THREE.Sprite(mat);
+            sprite.scale.set(0.32, 0.32, 1);
+            return sprite;
+        }
+
+        function createStar() {
+            const shape = new THREE.Shape();
+            const outerRadius = 0.3;
+            const innerRadius = 0.12;
+            for (let i = 0; i < 10; i++) {
+                const radius = i % 2 === 0 ? outerRadius : innerRadius;
+                const angle = (i * Math.PI) / 5;
+                shape.lineTo(Math.cos(angle) * radius, Math.sin(angle) * radius);
+            }
+            const starGeo = new THREE.ShapeGeometry(shape);
+            const starMat = new THREE.MeshBasicMaterial({ color: 0xfff000, side: THREE.DoubleSide });
+            star = new THREE.Mesh(starGeo, starMat);
+            star.position.y = 2.7;
+            scene.add(star);
+
+            const pLight = new THREE.PointLight(0xffd700, 2, 10);
+            pLight.position.set(0, 2.7, 0);
+            scene.add(pLight);
+        }
+
+        function spawnConfetti() {
+            const colors = [0xff4d4d, 0x4dff4d, 0x4d4dff, 0xffff4d, 0xff4dff];
+            for (let i = 0; i < 50; i++) {
+                const geo = new THREE.PlaneGeometry(0.08, 0.08);
+                const mat = new THREE.MeshBasicMaterial({
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    side: THREE.DoubleSide, transparent: true
+                });
+                const p = new THREE.Mesh(geo, mat);
+                p.position.set((Math.random()-0.5)*1.5, 2.5, (Math.random()-0.5)*1.5);
+                p.userData = {
+                    velocity: new THREE.Vector3((Math.random()-0.5)*0.15, Math.random()*0.15 + 0.1, (Math.random()-0.5)*0.15),
+                    rotation: new THREE.Vector3(Math.random()*0.2, Math.random()*0.2, Math.random()*0.2),
+                    life: 1.0
+                };
+                confettiGroup.add(p);
+            }
+        }
+
+        function initMediaPipe() {
+            const hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(onResults);
+            new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({ image: videoElement });
+                    if(loadingText) loadingText.style.display = 'none';
+                },
+                width: 640, height: 480
+            }).start();
+        }
+
+        let lastPinchTime = 0;
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                targetRotationY = (landmarks[8].x - 0.5) * Math.PI * 4;
+                const palmCenter = landmarks[9];
+                let avgDist = 0;
+                [4, 8, 12, 16, 20].forEach(idx => {
+                    avgDist += Math.sqrt(Math.pow(landmarks[idx].x - palmCenter.x, 2) + Math.pow(landmarks[idx].y - palmCenter.y, 2));
+                });
+                avgDist /= 5;
+                if (avgDist > 0.16) targetExpand = 1.0;
+                else if (avgDist < 0.07) targetExpand = -0.3;
+                else targetExpand = 0.0;
+
+                const pinchDist = Math.sqrt(Math.pow(landmarks[8].x-landmarks[4].x,2)+Math.pow(landmarks[8].y-landmarks[4].y,2));
+                const now = Date.now();
+                if (pinchDist < 0.03 && now - lastPinchTime > 400) {
+                    spawnConfetti();
+                    lastPinchTime = now;
+                }
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#ffffff', lineWidth: 1});
+            }
+            canvasCtx.restore();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            render();
+        }
+
+        function render() {
+            const time = performance.now() * 0.001;
+            currentRotationY += (targetRotationY - currentRotationY) * 0.1;
+            currentExpand += (targetExpand - currentExpand) * 0.05;
+
+            particles.material.uniforms.time.value = time;
+            particles.material.uniforms.uExpand.value = currentExpand;
+            particles.rotation.y = currentRotationY;
+
+            ribbonParticles.material.uniforms.time.value = time;
+            ribbonParticles.material.uniforms.uExpand.value = currentExpand;
+            ribbonParticles.rotation.y = currentRotationY;
+
+            decorationGroup.rotation.y = currentRotationY;
+            decorationGroup.children.forEach(d => {
+                const p = d.userData.basePos.clone();
+                p.add(d.userData.randomDir.clone().multiplyScalar(currentExpand * 3.5));
+                p.y += Math.sin(time + d.userData.phase) * 0.05;
+                d.position.copy(p);
+                d.quaternion.copy(camera.quaternion);
+            });
+
+            // 更新雪花位置
+            const snowPositions = snowParticles.geometry.attributes.position.array;
+            const velocities = snowParticles.userData.velocities;
+            for (let i = 0; i < velocities.length; i++) {
+                // 向下移動
+                snowPositions[i*3 + 1] -= velocities[i];
+                // 微微左右飄動 (風吹感)
+                snowPositions[i*3] += Math.sin(time + i) * 0.005;
+
+                // 邊界檢查：如果掉出底部，重新回到頂部
+                if (snowPositions[i*3 + 1] < -10) {
+                    snowPositions[i*3 + 1] = 10;
+                }
+            }
+            snowParticles.geometry.attributes.position.needsUpdate = true;
+
+            star.rotation.y = currentRotationY;
+            star.position.y = 2.7 + currentExpand * 0.5;
+
+            for (let i = confettiGroup.children.length - 1; i >= 0; i--) {
+                const p = confettiGroup.children[i];
+                p.position.add(p.userData.velocity);
+                p.rotation.x += p.userData.rotation.x;
+                p.userData.velocity.y -= 0.004;
+                p.userData.life -= 0.01;
+                p.material.opacity = p.userData.life;
+                if (p.userData.life <= 0) confettiGroup.remove(p);
+            }
+
+            targetRotationY += 0.003;
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
